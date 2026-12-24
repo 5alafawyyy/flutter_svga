@@ -1,8 +1,12 @@
-import 'dart:typed_data';
+import 'dart:convert';
+import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_svga/flutter_svga.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 MovieEntity _createTestMovieEntity({
   double width = 200,
@@ -214,6 +218,59 @@ void main() {
       expect(cache.maxCacheSize, 25 * 1024 * 1024);
       expect(cache.maxAge, const Duration(days: 2));
     });
+  });
+
+  group('SVGAParser.decodeFromURL with a broken download', () {
+    const url = 'https://example.com/gift.svga';
+    const pathProvider = MethodChannel('plugins.flutter.io/path_provider');
+    final good = Uint8List.fromList(
+      zlib.encode(_createTestMovieEntity().writeToBuffer()),
+    );
+    final broken = <String, Uint8List>{
+      'an empty body': Uint8List(0),
+      'an error page': utf8.encode('<html>Service unavailable</html>'),
+      'a file cut short': Uint8List.sublistView(good, 0, 8),
+    };
+    late Directory directory;
+
+    Future<MovieEntity> load(Uint8List body) => http.runWithClient(
+      () => SVGAParser.shared.decodeFromURL(url),
+      () => MockClient((_) async => http.Response.bytes(body, 200)),
+    );
+
+    setUpAll(() {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      directory = Directory.systemTemp.createTempSync('flutter_svga_test');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(pathProvider, (_) async => directory.path);
+    });
+
+    tearDown(() => SVGACache.shared.remove(url));
+
+    tearDownAll(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(pathProvider, null);
+      directory.deleteSync(recursive: true);
+    });
+
+    for (final MapEntry(key: name, value: body) in broken.entries) {
+      test('$name is refused and not cached', () async {
+        await expectLater(load(body), throwsA(anything));
+        expect(await SVGACache.shared.getRawBytes(url), isNull);
+
+        final movie = await load(good);
+        expect(movie.params.frames, 40);
+        expect(await SVGACache.shared.getRawBytes(url), good);
+      });
+
+      test('$name that is already cached is replaced', () async {
+        await SVGACache.shared.putRawBytes(url, body);
+
+        final movie = await load(good);
+        expect(movie.params.frames, 40);
+        expect(await SVGACache.shared.getRawBytes(url), good);
+      });
+    }
   });
 
   group('SVGAImage & SVGAEasyPlayer Widgets', () {

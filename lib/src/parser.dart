@@ -93,7 +93,11 @@ class SVGAParser {
       timeline = TimelineTask(filterKey: _filterKey)
         ..start('DecodeFromBuffer', arguments: {'length': bytes.length});
     }
-    final inflatedBytes = const archive.ZLibDecoder().decodeBytes(bytes);
+    // Since archive 4.6.0 damaged data only throws when `verify` is set.
+    final inflatedBytes = const archive.ZLibDecoder().decodeBytes(
+      bytes,
+      verify: true,
+    );
     if (timeline != null) {
       timeline.instant(
         'MovieEntity.fromBuffer()',
@@ -101,6 +105,10 @@ class SVGAParser {
       );
     }
     final movie = MovieEntity.fromBuffer(inflatedBytes);
+    // No bytes at all are a valid, empty protobuf message, but not an animation.
+    if (!movie.hasParams()) {
+      throw const FormatException('The data is not an SVGA 2.x animation');
+    }
     if (timeline != null) {
       timeline.instant(
         'prepareResources()',
